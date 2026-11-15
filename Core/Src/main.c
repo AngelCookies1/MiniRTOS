@@ -22,8 +22,6 @@
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include "kernel.h"
-#include <assert.h>
-#include <stdint.h>
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -59,8 +57,7 @@ tcb_t task_c;
 
 static sem_t g_task_sem;
 static volatile uint32_t test_sink;
-static volatile uint32_t sem_ok_count;
-static volatile uint32_t sem_timeout_count;
+static mutex_t g_uart_mutex;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -80,13 +77,11 @@ static void task_a_entry(void *arg)
 
     while (1)
     {
-        uint32_t start = HAL_GetTick();
-
-        while ((uint32_t)(HAL_GetTick() - start) < 200U)
-        {
-            test_sink++;
-        }
-        task_yield();
+      mutex_lock(&g_uart_mutex);
+      // sem_give(&g_task_sem);
+      HAL_UART_Transmit(&huart1, (uint8_t *)"task A\r\n",
+                                            sizeof("task A\r\n") - 1U, 100U);
+      mutex_unlock(&g_uart_mutex);
     }
 }
 
@@ -94,18 +89,15 @@ static void task_b_entry(void *arg)
 {
     (void)arg;
 
+    if (HAL_TIM_Base_Start_IT(&htim2) != HAL_OK)
+  {
+      Error_Handler();
+  }
+
     while (1)
     {
-      sem_result_t result = sem_take_timeout(&g_task_sem, 300);
-      if(result == SEM_OK)
-      {
-        sem_ok_count++;
-        HAL_GPIO_TogglePin(GPIOC, GPIO_PIN_13);
-      }
-      else
-      {
-        sem_timeout_count++;
-      }
+      sem_take(&g_task_sem);
+      HAL_GPIO_TogglePin(GPIOC, GPIO_PIN_13);
     }
 }
 
@@ -115,11 +107,19 @@ static void task_c_entry(void *arg)
 
   while(1)
   {
-    task_delay(200);
+    // sem_take(&g_task_sem);
+    mutex_lock(&g_uart_mutex);
+    HAL_UART_Transmit(&huart1, (uint8_t *)"task C\r\n",
+                                          sizeof("task C\r\n") - 1U, 100U);
+    mutex_unlock(&g_uart_mutex);
+  }
+}
 
-    HAL_GPIO_TogglePin(GPIOA, GPIO_PIN_0);
-
-    sem_give(&g_task_sem);
+void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
+{
+  if(htim->Instance == TIM2)
+  {
+    sem_give_from_isr(&g_task_sem);
   }
 }
 /* USER CODE END 0 */
@@ -156,12 +156,12 @@ int main(void)
   MX_USART1_UART_Init();
   MX_TIM2_Init();
   /* USER CODE BEGIN 2 */
-  /* task_init() 初始化并注册用户任务；idle 由 rtos_start() 内部创建。 */
   task_init(&task_a, &task_a_stack[STACK_WORDS], task_a_entry, NULL, 1);
   task_init(&task_b, &task_b_stack[STACK_WORDS], task_b_entry, NULL, 2);
-  task_init(&task_c, &task_c_stack[STACK_WORDS], task_c_entry, NULL, 1);
+  task_init(&task_c, &task_c_stack[STACK_WORDS], task_c_entry, NULL, 3);
 
   sem_init(&g_task_sem, 0);
+  mutex_init(&g_uart_mutex);
   rtos_start();
   /* USER CODE END 2 */
 
@@ -236,7 +236,7 @@ static void MX_TIM2_Init(void)
   htim2.Instance = TIM2;
   htim2.Init.Prescaler = 7199;
   htim2.Init.CounterMode = TIM_COUNTERMODE_UP;
-  htim2.Init.Period = 65535;
+  htim2.Init.Period = 4999;
   htim2.Init.ClockDivision = TIM_CLOCKDIVISION_DIV1;
   htim2.Init.AutoReloadPreload = TIM_AUTORELOAD_PRELOAD_DISABLE;
   if (HAL_TIM_Base_Init(&htim2) != HAL_OK)

@@ -23,10 +23,12 @@ typedef enum
 } sem_result_t;
 
 typedef struct sem sem_t;
+typedef struct mutex mutex_t;
 
 typedef struct tcb{
   uint32_t *sp; /* 栈指针，切换时保存/恢复这个 */
   uint32_t prio; /* 优先级 */
+  uint32_t base_prio;
   volatile task_state_t state; /* 状态 */
   volatile uint32_t wake_tick; /* 延时计数 */
 
@@ -39,12 +41,22 @@ typedef struct tcb{
   sem_t *waiting_sem;
   volatile sem_result_t wait_result;
   uint8_t timeout_active; //超时状态标志
+
+  mutex_t *waiting_mutex; // 当前任务正在等待的互斥锁
+  mutex_t *owned_mutex; // 当前任务持有的互斥锁链表
 } tcb_t;
 
 struct sem
 {
   uint32_t count;   /* 只能为 0 或 1 */
   tcb_t *wait_head; /* 等待任务链表 */
+};
+
+struct mutex
+{
+  tcb_t *owner; // 当前持有锁的任务
+  tcb_t *wait_head; // 等待该锁的任务链表头
+  mutex_t *owner_next; // 当前任务持有的下一把锁
 };
 
 /* 调度启动前调用：初始化任务并加入就绪队列。栈顶须 8 字节对齐。 */
@@ -67,5 +79,9 @@ void sem_take(sem_t *sem);
 sem_result_t sem_take_timeout(sem_t *sem, uint32_t timeout_ticks);
 void sem_give(sem_t *sem);
 void sem_give_from_isr(sem_t *sem);
+
+void mutex_init(mutex_t *mutex);
+void mutex_lock(mutex_t *mutex);
+void mutex_unlock(mutex_t *mutex);
 
 #endif

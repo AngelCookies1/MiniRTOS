@@ -1,3 +1,4 @@
+#include "kernel.h"
 #include "kernel_internal.h"
 
 /* sp 必须位于首字段，port_asm.s 按偏移 0 保存 PSP。 */
@@ -31,6 +32,7 @@ void task_init(tcb_t *t, uint32_t *stack_top,
 
   t->sp = port_stack_init(stack_top, entry, arg);
   t->prio = prio;
+  t->base_prio = prio;
   t->state = TASK_READY;
   t->wake_tick = 0;
   t->delay_next = NULL;
@@ -41,6 +43,8 @@ void task_init(tcb_t *t, uint32_t *stack_top,
   t->waiting_sem = NULL;
   t->wait_result = SEM_TIMEOUT;
   t->timeout_active = 0;
+  t->owned_mutex = NULL;
+  t->waiting_mutex = NULL;
 
   /* 初始化即注册，应用无需接触内核就绪队列。 */
   ready_add(t);
@@ -110,6 +114,10 @@ void task_delay(uint32_t ticks)
     current->state = TASK_DELAYED;
     delay_list_insert(current);
     task_yield();
+  }
+  if(current != NULL && current != &task_idle && current->owned_mutex != NULL)
+  {
+    kernel_panic();
   }
   task_exit_critical(irq_state);
 }
