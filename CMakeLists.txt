@@ -49,6 +49,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     kernel/port.c
     kernel/sync.c
     kernel/task.c
+    kernel/queue.c
     kernel/port_asm.s
 )
 

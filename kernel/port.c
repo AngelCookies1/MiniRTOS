@@ -9,7 +9,8 @@ uint32_t *port_stack_init(uint32_t *stack_top, void (*entry)(void *), void *arg)
 
     *(--sp) = 0x01000000u;      /* xPSR  : 必须带 T 位(bit24)，否则首次取指就 UsageFault */
     *(--sp) = (uint32_t)entry;  /* PC    : 任务的入口 */
-    *(--sp) = 0xFFFFFFFDu;      /* 任务 LR：当前不支持任务返回；handler LR 才用于异常返回 */
+    /* 普通任务函数返回时，跳到 task_exit；bit0=1 表示 Thumb。 */
+    *(--sp) = (uint32_t)((uintptr_t)task_exit | (uintptr_t)1U);
     *(--sp) = 0;                /* R12 */
     *(--sp) = 0;                /* R3  */
     *(--sp) = 0;                /* R2  */

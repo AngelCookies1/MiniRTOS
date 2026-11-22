@@ -1,9 +1,12 @@
 #include "kernel.h"
 #include "kernel_internal.h"
-#include <stdint.h>
 
 /* 二值信号量：优先级等待队列、直接交付、有限超时及永久等待。 */
 /* sem_finish_wait() 统一清理等待队列和超时链表，必须在临界区调用。 */
+
+/* 调试计数：不要在临界区里打印串口。 */
+volatile uint32_t g_mutex_unlock_empty_count = 0U;
+volatile uint32_t g_mutex_handoff_count = 0U;
 
 static void sem_check_context(sem_t *sem)
 {
@@ -349,21 +352,31 @@ void mutex_unlock(mutex_t *mutex)
   }
 
   mutex_detach_owner(mutex, current);
+
   if(mutex->wait_head == NULL)
   {
+    g_mutex_unlock_empty_count++;
+
     mutex->owner = NULL;
     mutex_recalculate_priority(current);
     task_exit_critical(irq_state);
     return;
   }
   tcb_t *next = mutex->wait_head;
+
   mutex_wait_remove(mutex, next);
+
   next->waiting_mutex = NULL;
   next->state = TASK_READY;
+
   mutex->owner = next;
   mutex_attach_owner(mutex, next);
   ready_add(next);
+  
   mutex_recalculate_priority(current);
+
+  g_mutex_handoff_count++;
+
   task_yield();
   task_exit_critical(irq_state);
 }

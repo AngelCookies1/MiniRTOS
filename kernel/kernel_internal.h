@@ -35,4 +35,6 @@ __attribute__((noreturn)) void kernel_panic(void);
 /* PendSV 汇编的 C 入口，运行时中断已被屏蔽。 */
 uint32_t *rtos_switch_context(void);
 
+void queue_expire(tcb_t *task);
+
 #endif

@@ -129,6 +129,12 @@ void delay_list_wake(uint32_t now)
     {
       sem_finish_wait(task, SEM_TIMEOUT);
     }
+    else if (task->state == TASK_BLOCKED &&
+             task->waiting_queue != NULL &&
+             task->timeout_active != 0)
+    {
+      queue_expire(task);
+    }
     else
     {
       kernel_panic();

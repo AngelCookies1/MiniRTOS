@@ -22,6 +22,7 @@
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include "kernel.h"
+#include <stdint.h>
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -47,17 +48,26 @@ UART_HandleTypeDef huart1;
 /* USER CODE BEGIN PV */
 #define STACK_WORDS 128
 
+#define QUEUE_TEST_TOTAL 10U
+
 static uint32_t task_a_stack[STACK_WORDS] __attribute__((aligned(8)));
-static uint32_t task_b_stack[STACK_WORDS] __attribute__((aligned(8)));
-static uint32_t task_c_stack[STACK_WORDS] __attribute__((aligned(8)));
+static uint32_t task_d_stack[STACK_WORDS] __attribute__((aligned(8)));
 
 tcb_t task_a;
 tcb_t task_b;
 tcb_t task_c;
+tcb_t task_d;
 
 static sem_t g_task_sem;
-static volatile uint32_t test_sink;
 static mutex_t g_uart_mutex;
+static queue_t g_data_queue;
+
+static volatile uint32_t restart_runs = 0U;
+static volatile uint32_t restart_test_pass = 0U;
+
+static volatile uint32_t a_stack_free_bytes = UINT32_MAX;
+static volatile uint32_t b_stack_free_bytes = UINT32_MAX;
+static volatile uint32_t c_stack_free_bytes = UINT32_MAX;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -71,56 +81,37 @@ static void MX_TIM2_Init(void);
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
-static void task_a_entry(void *arg)
+static void restart_demo_d(void *arg)
+{
+    (void)arg;
+    restart_runs++;
+    /* 函数返回后，现有的任务入口设置会让 D 进入 task_exit()。 */
+}
+
+static void restart_demo_a(void *arg)
 {
     (void)arg;
 
-    while (1)
+    if (restart_runs != 1U ||
+        task_d.state != TASK_EXITED || task_d.ready_queued != 0U)
     {
-      mutex_lock(&g_uart_mutex);
-      // sem_give(&g_task_sem);
-      HAL_UART_Transmit(&huart1, (uint8_t *)"task A\r\n",
-                                            sizeof("task A\r\n") - 1U, 100U);
-      mutex_unlock(&g_uart_mutex);
+        Error_Handler();
     }
-}
 
-static void task_b_entry(void *arg)
-{
-    (void)arg;
-
-    if (HAL_TIM_Base_Start_IT(&htim2) != HAL_OK)
-  {
-      Error_Handler();
-  }
-
-    while (1)
+    if (task_restart(&task_d, restart_demo_d, NULL) != 1)
     {
-      sem_take(&g_task_sem);
-      HAL_GPIO_TogglePin(GPIOC, GPIO_PIN_13);
+        Error_Handler();
     }
-}
 
-static void task_c_entry(void *arg)
-{
-  (void)arg;
+    task_delay(2U);
 
-  while(1)
-  {
-    // sem_take(&g_task_sem);
-    mutex_lock(&g_uart_mutex);
-    HAL_UART_Transmit(&huart1, (uint8_t *)"task C\r\n",
-                                          sizeof("task C\r\n") - 1U, 100U);
-    mutex_unlock(&g_uart_mutex);
-  }
-}
+    if (restart_runs != 2U ||
+        task_d.state != TASK_EXITED || task_d.ready_queued != 0U)
+    {
+        Error_Handler();
+    }
 
-void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
-{
-  if(htim->Instance == TIM2)
-  {
-    sem_give_from_isr(&g_task_sem);
-  }
+    restart_test_pass = 1U;
 }
 /* USER CODE END 0 */
 
@@ -156,12 +147,12 @@ int main(void)
   MX_USART1_UART_Init();
   MX_TIM2_Init();
   /* USER CODE BEGIN 2 */
-  task_init(&task_a, &task_a_stack[STACK_WORDS], task_a_entry, NULL, 1);
-  task_init(&task_b, &task_b_stack[STACK_WORDS], task_b_entry, NULL, 2);
-  task_init(&task_c, &task_c_stack[STACK_WORDS], task_c_entry, NULL, 3);
+  task_init(&task_a, task_a_stack, STACK_WORDS, restart_demo_a, NULL, 1U);
+  task_init(&task_d, task_d_stack, STACK_WORDS, restart_demo_d, NULL, 3U);
 
   sem_init(&g_task_sem, 0);
   mutex_init(&g_uart_mutex);
+  queue_init(&g_data_queue);
   rtos_start();
   /* USER CODE END 2 */
 

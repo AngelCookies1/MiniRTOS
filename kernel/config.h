@@ -10,6 +10,19 @@
 #define PORT_SYSTICK_PRIORITY 14U
 #define PORT_PENDSV_PRIORITY 15U
 
+#define STACK_FILL_VALUE       0xA5A5A5A5U
+#define STACK_GUARD_VALUE      0xDEADBEEFU
+#define STACK_GUARD_WORDS      4U
+
+/* 当前 port_stack_init() 构造 16 个 word 的初始现场。 */
+#define STACK_CONTEXT_WORDS    16U
+
+/*
+ * 另留 16 个 word 作为最低运行余量。
+ * 这只是初始化下限，不代表该大小足够运行所有任务。
+ */
+#define STACK_MIN_WORDS (STACK_GUARD_WORDS + STACK_CONTEXT_WORDS + 16U)
+
 #if MAX_PRIORITY < 2 || MAX_PRIORITY > 32
 #error "MAX_PRIORITY must be between 2 and 32"
 #endif
