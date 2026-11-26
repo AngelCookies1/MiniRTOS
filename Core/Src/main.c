@@ -22,6 +22,7 @@
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include "kernel.h"
+#include "stm32f1xx_hal_def.h"
 #include <stdint.h>
 /* USER CODE END Includes */
 
@@ -51,7 +52,6 @@ UART_HandleTypeDef huart1;
 #define QUEUE_TEST_TOTAL 10U
 
 static uint32_t task_a_stack[STACK_WORDS] __attribute__((aligned(8)));
-static uint32_t task_d_stack[STACK_WORDS] __attribute__((aligned(8)));
 
 tcb_t task_a;
 tcb_t task_b;
@@ -61,9 +61,16 @@ tcb_t task_d;
 static sem_t g_task_sem;
 static mutex_t g_uart_mutex;
 static queue_t g_data_queue;
+static task_handle_t g_exited_target;
 
 static volatile uint32_t restart_runs = 0U;
 static volatile uint32_t restart_test_pass = 0U;
+
+static volatile uint32_t pool_runs = 0;
+static volatile uint32_t pool_test_pass = 0;
+static volatile uint32_t exited_target_runs = 0U;
+static volatile uint32_t exited_join_result = UINT32_MAX;
+static volatile uint32_t exited_join_pass = 0U;
 
 static volatile uint32_t a_stack_free_bytes = UINT32_MAX;
 static volatile uint32_t b_stack_free_bytes = UINT32_MAX;
@@ -81,37 +88,42 @@ static void MX_TIM2_Init(void);
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
-static void restart_demo_d(void *arg)
+static void exited_target_entry(void *arg)
 {
-    (void)arg;
-    restart_runs++;
-    /* 函数返回后，现有的任务入口设置会让 D 进入 task_exit()。 */
+  (void)arg;
+
+  exited_target_runs++;
 }
 
-static void restart_demo_a(void *arg)
+static void exited_join_demo(void *arg)
 {
-    (void)arg;
+  (void)arg;
 
-    if (restart_runs != 1U ||
-        task_d.state != TASK_EXITED || task_d.ready_queued != 0U)
-    {
-        Error_Handler();
-    }
+  task_state_t state;
 
-    if (task_restart(&task_d, restart_demo_d, NULL) != 1)
-    {
-        Error_Handler();
-    }
+  g_exited_target = task_create_handle(exited_target_entry, NULL, 3);
 
-    task_delay(2U);
+  if(g_exited_target.generation == 0)
+  {
+    Error_Handler();
+    return;
+  }
 
-    if (restart_runs != 2U ||
-        task_d.state != TASK_EXITED || task_d.ready_queued != 0U)
-    {
-        Error_Handler();
-    }
+  exited_join_result = task_join(g_exited_target);
 
-    restart_test_pass = 1U;
+  if(exited_join_result != 1 || exited_target_runs != 1 || task_handle_get_state(g_exited_target, &state) != 1 ||
+  state != TASK_EXITED)
+  {
+    Error_Handler();
+    return;
+  }
+
+  exited_join_pass = 1;
+
+  for(;;)
+  {
+    task_yield();
+  }
 }
 /* USER CODE END 0 */
 
@@ -147,8 +159,9 @@ int main(void)
   MX_USART1_UART_Init();
   MX_TIM2_Init();
   /* USER CODE BEGIN 2 */
-  task_init(&task_a, task_a_stack, STACK_WORDS, restart_demo_a, NULL, 1U);
-  task_init(&task_d, task_d_stack, STACK_WORDS, restart_demo_d, NULL, 3U);
+  //task_init(&task_a, task_a_stack, STACK_WORDS, restart_demo_a, NULL, 1U);
+  //task_init(&task_d, task_d_stack, STACK_WORDS, restart_demo_d, NULL, 3U);
+  task_init(&task_a, task_a_stack, STACK_WORDS, exited_join_demo, NULL, 2);
 
   sem_init(&g_task_sem, 0);
   mutex_init(&g_uart_mutex);

@@ -99,6 +99,12 @@ typedef enum
     QUEUE_OP_RECEIVE,
 } queue_op_t;
 
+typedef struct
+{
+    uint32_t slot;
+    uint32_t generation;
+} task_handle_t;
+
 /* 调度启动前调用：初始化任务并加入就绪队列。栈顶须 8 字节对齐。 */
 void task_init(tcb_t *task, uint32_t *stack_top, uint32_t stack_words,
                void (*entry)(void *), void *arg, uint32_t prio);
@@ -119,6 +125,15 @@ __attribute__((noreturn)) void task_exit(void);
 
 /* 仅普通任务可阻塞，调用时不能持有外层临界区。 */
 void task_delay(uint32_t ticks);
+
+/*
+ * 调度启动后创建一个任务。
+ * 成功返回任务 TCB，任务池已满返回 NULL。
+ */
+tcb_t *task_create(void (*entry)(void *), void *arg, uint32_t prio);
+task_handle_t task_create_handle(void (*entry)(void *), void *arg, uint32_t prio);
+int task_handle_get_state(task_handle_t handle, task_state_t *out);
+int task_join(task_handle_t handle);
 
 /* SysTick 在 HAL_IncTick() 之后调用。 */
 void rtos_tick(void);

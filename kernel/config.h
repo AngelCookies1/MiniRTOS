@@ -27,4 +27,8 @@
 #error "MAX_PRIORITY must be between 2 and 32"
 #endif
 
+/* 运行时任务池 */
+#define TASK_POOL_SIZE        2U
+#define TASK_POOL_STACK_WORDS 128U
+
 #endif
