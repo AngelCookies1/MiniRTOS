@@ -22,7 +22,9 @@
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include "kernel.h"
+#include "stm32f1xx_hal.h"
 #include "stm32f1xx_hal_def.h"
+#include "stm32f1xx_hal_uart.h"
 #include <stdint.h>
 /* USER CODE END Includes */
 
@@ -51,7 +53,11 @@ UART_HandleTypeDef huart1;
 
 #define QUEUE_TEST_TOTAL 10U
 
+#define DEMO_ROUNDS 1024U
+
 static uint32_t task_a_stack[STACK_WORDS] __attribute__((aligned(8)));
+static uint32_t task_b_stack[STACK_WORDS] __attribute__((aligned(8)));
+static uint32_t task_c_stack[STACK_WORDS] __attribute__((aligned(8)));
 
 tcb_t task_a;
 tcb_t task_b;
@@ -61,16 +67,11 @@ tcb_t task_d;
 static sem_t g_task_sem;
 static mutex_t g_uart_mutex;
 static queue_t g_data_queue;
-static task_handle_t g_exited_target;
 
-static volatile uint32_t restart_runs = 0U;
-static volatile uint32_t restart_test_pass = 0U;
-
-static volatile uint32_t pool_runs = 0;
-static volatile uint32_t pool_test_pass = 0;
-static volatile uint32_t exited_target_runs = 0U;
-static volatile uint32_t exited_join_result = UINT32_MAX;
-static volatile uint32_t exited_join_pass = 0U;
+static volatile uint32_t demo_sent;
+static volatile uint32_t demo_received;
+static volatile uint32_t demo_timeouts;
+static volatile uint32_t demo_error;
 
 static volatile uint32_t a_stack_free_bytes = UINT32_MAX;
 static volatile uint32_t b_stack_free_bytes = UINT32_MAX;
@@ -88,42 +89,107 @@ static void MX_TIM2_Init(void);
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
-static void exited_target_entry(void *arg)
+static void demo_producer(void *arg)
 {
   (void)arg;
+  uint32_t sequence = 1;
 
-  exited_target_runs++;
+  while(sequence <= DEMO_ROUNDS)
+  {
+    sem_take(&g_task_sem);
+    task_delay(5);
+
+    if(queue_send(&g_data_queue, sequence) != QUEUE_OK)
+    {
+      demo_error = 2;
+      Error_Handler();
+      return;
+    }
+
+    demo_sent = sequence;
+
+    if((sequence % 64) == 0)
+    {
+      a_stack_free_bytes = task_stack_free_bytes(&task_a);
+    }
+
+    sequence++;
+  }
 }
 
-static void exited_join_demo(void *arg)
+static void demo_consumer(void *arg)
 {
   (void)arg;
+  uint32_t expected = 1;
 
-  task_state_t state;
-
-  g_exited_target = task_create_handle(exited_target_entry, NULL, 3);
-
-  if(g_exited_target.generation == 0)
+  while(expected <= DEMO_ROUNDS)
   {
-    Error_Handler();
-    return;
+    uint32_t value = 0;
+
+    if(queue_receive_timeout(&g_data_queue, &value, 20) != QUEUE_TIMEOUT)
+    {
+      demo_error = 1;
+      Error_Handler();
+      return;
+    }
+    demo_timeouts++;
+
+    sem_give(&g_task_sem);
+
+    if(queue_receive_timeout(&g_data_queue, &value, 200) != QUEUE_OK)
+    {
+      demo_error = 3;
+      Error_Handler();
+      return;
+    }
+
+    if(value != expected)
+    {
+      demo_error = 4;
+      Error_Handler();
+      return;
+    }
+
+    demo_received = value;
+
+    if((value % 64) == 0)
+    {
+      b_stack_free_bytes = task_stack_free_bytes(&task_b);
+    }
+    
+    expected++;
+  }
+}
+
+static void demo_reporter(void *arg)
+{
+  (void)arg;
+  static const uint8_t pass[] = "MiniRTOS: PASS\r\n";
+  static const uint8_t fail[] = "MiniRTOS: FAIL\r\n";
+  uint32_t start = HAL_GetTick();
+
+  while(task_a.state != TASK_EXITED || task_b.state != TASK_EXITED)
+  {
+    if((uint32_t)(HAL_GetTick() - start) >= 60000)
+    {
+      HAL_UART_Transmit(&huart1, fail, sizeof(fail) - 1, 100);
+      return;
+    }
+
+    task_delay(100);
   }
 
-  exited_join_result = task_join(g_exited_target);
-
-  if(exited_join_result != 1 || exited_target_runs != 1 || task_handle_get_state(g_exited_target, &state) != 1 ||
-  state != TASK_EXITED)
-  {
-    Error_Handler();
-    return;
-  }
-
-  exited_join_pass = 1;
-
-  for(;;)
-  {
-    task_yield();
-  }
+  if(demo_sent == DEMO_ROUNDS && demo_received == DEMO_ROUNDS && demo_timeouts == DEMO_ROUNDS &&
+    demo_error == 0 && a_stack_free_bytes != UINT32_MAX && a_stack_free_bytes != 0 &&
+    b_stack_free_bytes != UINT32_MAX && b_stack_free_bytes != 0 &&
+    g_stack_fault_task == NULL)
+    {
+      HAL_UART_Transmit(&huart1, pass, sizeof(pass) - 1, 100);
+    }
+    else
+    {
+      HAL_UART_Transmit(&huart1, fail, sizeof(fail) - 1U, 100U);
+    }
 }
 /* USER CODE END 0 */
 
@@ -161,7 +227,9 @@ int main(void)
   /* USER CODE BEGIN 2 */
   //task_init(&task_a, task_a_stack, STACK_WORDS, restart_demo_a, NULL, 1U);
   //task_init(&task_d, task_d_stack, STACK_WORDS, restart_demo_d, NULL, 3U);
-  task_init(&task_a, task_a_stack, STACK_WORDS, exited_join_demo, NULL, 2);
+  task_init(&task_a, task_a_stack, STACK_WORDS, demo_producer, NULL, 1U);
+  task_init(&task_b, task_b_stack, STACK_WORDS, demo_consumer, NULL, 2U);
+  task_init(&task_c, task_c_stack, STACK_WORDS, demo_reporter, NULL, 1U);
 
   sem_init(&g_task_sem, 0);
   mutex_init(&g_uart_mutex);

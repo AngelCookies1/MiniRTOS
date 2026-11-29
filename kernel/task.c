@@ -306,21 +306,28 @@ __attribute__((used, noinline)) uint32_t *rtos_switch_context(void)
 
 void task_delay(uint32_t ticks)
 {
+  if(g_rtos_start == 0 || port_get_ipsr() != 0 || port_get_primask() != 0 || ticks > INT32_MAX)
+  {
+    kernel_panic();
+  }
   uint32_t irq_state = task_enter_critical();
   tcb_t *current = g_current;
-  if(current != NULL && current != &task_idle)
+
+  if(current == NULL || current == &task_idle || current->state != TASK_READY || current->ready_queued == 0 ||
+    current->owned_mutex != NULL)
+  {
+    kernel_panic();
+  }
+
+  if(ticks != 0)
   {
     ready_remove(current);
-
     current->wake_tick = port_get_tick() + ticks;
     current->state = TASK_DELAYED;
     delay_list_insert(current);
     task_yield();
   }
-  if(current != NULL && current != &task_idle && current->owned_mutex != NULL)
-  {
-    kernel_panic();
-  }
+
   task_exit_critical(irq_state);
 }
 
