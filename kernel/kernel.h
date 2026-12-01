@@ -158,4 +158,16 @@ queue_result_t queue_receive_timeout(queue_t *queue, uint32_t *value, uint32_t t
 queue_result_t queue_send_wait(queue_t *queue, uint32_t value);
 queue_result_t queue_send_from_isr(queue_t *queue, uint32_t value);
 
+//软件定时器数量
+#define SW_TIMER_COUNT 2U
+
+typedef void (*sw_timer_cb_t)(void *arg);
+
+void sw_timer_init(uint32_t priority);
+int sw_timer_start(uint32_t id, uint32_t ticks, sw_timer_cb_t cb, void *arg);
+int sw_timer_start_periodic(uint32_t id, uint32_t period, sw_timer_cb_t cb, void *arg);
+int sw_timer_cancel(uint32_t id);
+int sw_timer_reset(uint32_t id, uint32_t ticks);
+int sw_timer_start_from_isr(uint32_t id, uint32_t ticks, sw_timer_cb_t cb, void *arg);
+
 #endif

@@ -51,46 +51,21 @@ TIM_HandleTypeDef htim2;
 UART_HandleTypeDef huart1;
 
 /* USER CODE BEGIN PV */
-#define TEST_REGRESSION  0
-#define TEST_IRQ_WAKE    1
-#define TEST_IRQ_FULL    2
-
-#ifndef MINIRTOS_TEST
-#define MINIRTOS_TEST TEST_IRQ_FULL  /* 改这一行切换测试 */
-#endif
-
-#if MINIRTOS_TEST != TEST_REGRESSION && \
-    MINIRTOS_TEST != TEST_IRQ_WAKE && \
-    MINIRTOS_TEST != TEST_IRQ_FULL
-#error "Invalid MINIRTOS_TEST"
-#endif
-
-#define IRQ_QUEUE_TEST_FULL (MINIRTOS_TEST == TEST_IRQ_FULL)
-
 #define STACK_WORDS 128
-
-#define QUEUE_TEST_TOTAL 10U
-
 static uint32_t task_a_stack[STACK_WORDS] __attribute__((aligned(8)));
-static uint32_t task_b_stack[STACK_WORDS] __attribute__((aligned(8)));
-tcb_t task_a, task_b;
+tcb_t task_a;
 
 static sem_t g_task_sem;
 static mutex_t g_uart_mutex;
 static queue_t g_data_queue;
 
-#if MINIRTOS_TEST == TEST_REGRESSION
-#define DEMO_ROUNDS 1024U
+static volatile int timer_test_result;
+static volatile int timer_irq_start_result = -1;
+static volatile uint32_t timer_irq_start_tick;
+static volatile uint32_t timer_irq_hits;
+static volatile uint32_t timer_irq_ipsr = UINT32_MAX;
+static volatile uint32_t timer_irq_elapsed;
 
-static uint32_t task_c_stack[STACK_WORDS] __attribute__((aligned(8)));
-static tcb_t task_c;
-static volatile uint32_t demo_sent, demo_received, demo_timeouts, demo_error;
-static volatile uint32_t a_stack_free_bytes = UINT32_MAX;
-static volatile uint32_t b_stack_free_bytes = UINT32_MAX;
-#else
-static volatile uint32_t irq_queue_step, irq_queue_value;
-static volatile int irq_queue_send_result = -1;
-#endif
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -104,203 +79,55 @@ static void MX_TIM2_Init(void);
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
-#if MINIRTOS_TEST == TEST_REGRESSION
-static void demo_producer(void *arg)
+static void timer_irq_callback(void *arg)
 {
   (void)arg;
-  uint32_t sequence = 1;
-
-  while(sequence <= DEMO_ROUNDS)
-  {
-    sem_take(&g_task_sem);
-    task_delay(5);
-
-    if(queue_send(&g_data_queue, sequence) != QUEUE_OK)
-    {
-      demo_error = 2;
-      Error_Handler();
-      return;
-    }
-
-    demo_sent = sequence;
-
-    if((sequence % 64) == 0)
-    {
-      a_stack_free_bytes = task_stack_free_bytes(&task_a);
-    }
-
-    sequence++;
-  }
-}
-
-static void demo_consumer(void *arg)
-{
-  (void)arg;
-  uint32_t expected = 1;
-
-  while(expected <= DEMO_ROUNDS)
-  {
-    uint32_t value = 0;
-
-    if(queue_receive_timeout(&g_data_queue, &value, 20) != QUEUE_TIMEOUT)
-    {
-      demo_error = 1;
-      Error_Handler();
-      return;
-    }
-    demo_timeouts++;
-
-    sem_give(&g_task_sem);
-
-    if(queue_receive_timeout(&g_data_queue, &value, 200) != QUEUE_OK)
-    {
-      demo_error = 3;
-      Error_Handler();
-      return;
-    }
-
-    if(value != expected)
-    {
-      demo_error = 4;
-      Error_Handler();
-      return;
-    }
-
-    demo_received = value;
-
-    if((value % 64) == 0)
-    {
-      b_stack_free_bytes = task_stack_free_bytes(&task_b);
-    }
-    
-    expected++;
-  }
-}
-
-static void demo_reporter(void *arg)
-{
-  (void)arg;
-  static const uint8_t pass[] = "MiniRTOS: PASS\r\n";
-  static const uint8_t fail[] = "MiniRTOS: FAIL\r\n";
-  uint32_t start = HAL_GetTick();
-
-  while(task_a.state != TASK_EXITED || task_b.state != TASK_EXITED)
-  {
-    if((uint32_t)(HAL_GetTick() - start) >= 60000)
-    {
-      HAL_UART_Transmit(&huart1, fail, sizeof(fail) - 1, 100);
-      return;
-    }
-
-    task_delay(100);
-  }
-
-  if(demo_sent == DEMO_ROUNDS && demo_received == DEMO_ROUNDS && demo_timeouts == DEMO_ROUNDS &&
-    demo_error == 0 && a_stack_free_bytes != UINT32_MAX && a_stack_free_bytes != 0 &&
-    b_stack_free_bytes != UINT32_MAX && b_stack_free_bytes != 0 &&
-    g_stack_fault_task == NULL)
-    {
-      HAL_UART_Transmit(&huart1, pass, sizeof(pass) - 1, 100);
-    }
-    else
-    {
-      HAL_UART_Transmit(&huart1, fail, sizeof(fail) - 1U, 100U);
-    }
-}
-#else
-static void irq_queue_receiver(void *arg)
-{
-  (void)arg;
-  uint32_t value = 0;
-
-  irq_queue_step = 1;
-
-#if IRQ_QUEUE_TEST_FULL
-  if(sem_take_timeout(&g_task_sem, 2000) != SEM_OK || irq_queue_step != 3 || irq_queue_send_result != QUEUE_FULL)
-  {
-    Error_Handler();
-    return;
-  }
-
-  for(uint32_t expected = 1; expected <= QUEUE_CAPACITY; expected++)
-  {
-    if(queue_receive(&g_data_queue, &value) != QUEUE_OK || value != expected)
-    {
-      Error_Handler();
-      return;
-    }
-    irq_queue_value = value;
-  }
-
-  if(queue_receive(&g_data_queue, &value) != QUEUE_EMPTY)
-  {
-    Error_Handler();
-    return;
-  }
-#else
-  queue_result_t result = queue_receive_timeout(&g_data_queue, &value, 2000U);
-  irq_queue_value = value;
-
-  if (result != QUEUE_OK || irq_queue_step != 3U ||
-      irq_queue_send_result != QUEUE_OK || value != 42U ||
-      task_b.timeout_active != 0U)
-  {
-      Error_Handler();
-      return;
-  }
-#endif
-
-  irq_queue_step = 4;
-}
-
-static void irq_queue_starter(void *arg)
-{
-  (void)arg;
-
-#if IRQ_QUEUE_TEST_FULL
-  for(uint32_t value = 1; value <= QUEUE_CAPACITY; value++)
-  {
-    if(queue_send(&g_data_queue, value) != QUEUE_OK)
-    {
-      Error_Handler();
-      return;
-    }
-  }
-#else
-  if (task_b.state != TASK_BLOCKED ||
-      task_b.waiting_queue != &g_data_queue ||
-      task_b.timeout_active == 0U)
-  {
-      Error_Handler();
-      return;
-  }
-#endif
-
-  __HAL_TIM_SET_COUNTER(&htim2, 0U);
-  __HAL_TIM_CLEAR_FLAG(&htim2, TIM_FLAG_UPDATE);
-
-  irq_queue_step = 2;
-  if(HAL_TIM_Base_Start_IT(&htim2) != HAL_OK)
-  {
-    Error_Handler();
-  }
+  timer_irq_ipsr = __get_IPSR();
+  timer_irq_elapsed = HAL_GetTick() - timer_irq_start_tick;
+  timer_irq_hits++;
 }
 
 void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
 {
-    if (htim != &htim2)
+  if(htim != &htim2)
+  {
+    return;
+  }
+
+  HAL_TIM_Base_Stop_IT(htim);
+  timer_irq_start_tick = HAL_GetTick();
+  timer_irq_start_result = sw_timer_start_from_isr(0, 100, timer_irq_callback, NULL);
+}
+
+static void timer_irq_test(void *arg)
+{
+    (void)arg;
+    __HAL_TIM_SET_COUNTER(&htim2, 0U);
+    __HAL_TIM_CLEAR_FLAG(&htim2, TIM_FLAG_UPDATE);
+
+    if(HAL_TIM_Base_Start_IT(&htim2) != HAL_OK)
     {
-        return;
+      timer_test_result = -1;
+      return;
     }
 
-    (void)HAL_TIM_Base_Stop_IT(htim);
-    irq_queue_send_result = queue_send_from_isr(&g_data_queue, 42U);
-    irq_queue_step = 3U;
-  #if IRQ_QUEUE_TEST_FULL
-    sem_give_from_isr(&g_task_sem);
-  #endif
+    task_delay(1000);
+
+    if(timer_irq_start_result != 1)
+    {
+      timer_test_result = -2;
+      return;
+    }
+
+    if(timer_irq_hits == 1 && timer_irq_ipsr == 0 && timer_irq_elapsed >= 100)
+    {
+      timer_test_result  = 1;
+    }
+    else
+    {
+      timer_test_result = -3;
+    }
 }
-#endif
 /* USER CODE END 0 */
 
 /**
@@ -338,15 +165,9 @@ int main(void)
   sem_init(&g_task_sem, 0);
   mutex_init(&g_uart_mutex);
   queue_init(&g_data_queue);
+  sw_timer_init(3);
 
-#if MINIRTOS_TEST == TEST_REGRESSION
-  task_init(&task_a, task_a_stack, STACK_WORDS, demo_producer, NULL, 1U);
-  task_init(&task_b, task_b_stack, STACK_WORDS, demo_consumer, NULL, 2U);
-  task_init(&task_c, task_c_stack, STACK_WORDS, demo_reporter, NULL, 1U);
-#else
-  task_init(&task_a, task_a_stack, STACK_WORDS, irq_queue_starter, NULL, 1U);
-  task_init(&task_b, task_b_stack, STACK_WORDS, irq_queue_receiver, NULL, 2U);
-#endif
+  task_init(&task_a, task_a_stack, STACK_WORDS, timer_irq_test, NULL, 1U);
 
   rtos_start();
   /* USER CODE END 2 */
