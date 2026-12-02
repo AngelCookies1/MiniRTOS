@@ -1,4 +1,4 @@
-# MiniRTOS 交接文档
+﻿# MiniRTOS 交接文档
 
 ## 1. 项目目标与环境
 
@@ -53,13 +53,13 @@
 - 动态任务来自固定任务池。`task_create_handle()` 返回包含槽位和代号的句柄，槽位复用后旧句柄失效。`task_join()` 每个目标最多一个等待者，当前没有超时。
 - 切换时检查保存的栈指针及栈底保护区；`task_stack_free_bytes()` 通过栈填充值估计余量。
 
-### TIM2（历史实验）
+### TIM2（当前事件测试）
 
 - TIM2 由 CubeMX 初始化。
 - 当前 `.ioc` 参数：`Prescaler=7199`、`Period=4999`。
 - TIM2 时钟为 72 MHz 时，理论更新周期为 500 ms。
 - `TIM2_IRQHandler()` 保留 CubeMX 入口并调用 `HAL_TIM_IRQHandler(&htim2)`。
-- 旧版实验的 `HAL_TIM_PeriodElapsedCallback()` 调用 `sem_give_from_isr()`。当前综合测试不启动 TIM2 中断，信号量由 B 在任务上下文释放。
+- 当前 `HAL_TIM_PeriodElapsedCallback()` 停止 TIM2 中断，并调用 `event_flags_set_from_isr()` 设置 `EVENT_ISR`，用于验证中断上下文设置事件和任务唤醒。
 
 ### 内核整理
 
@@ -102,7 +102,7 @@ D:\STM32学习\MiniRTOS\
 ```text
 main
   -> HAL_Init/SystemClock_Config/外设初始化
-  -> task_init、sem_init、mutex_init、queue_init
+  -> event_flags_init、task_init
   -> rtos_start
   -> SVC
   -> port_asm.s 恢复 PSP
@@ -114,10 +114,10 @@ SysTick_Handler
   -> task_yield
   -> PendSV
 
-TIM2_IRQHandler（历史中断唤醒实验）
+TIM2_IRQHandler（当前事件中断测试）
   -> HAL_TIM_IRQHandler(&htim2)
   -> HAL_TIM_PeriodElapsedCallback
-  -> sem_give_from_isr
+  -> event_flags_set_from_isr
   -> 唤醒等待任务并请求 PendSV
 ```
 
@@ -130,7 +130,7 @@ TIM2.Period    = 4999
 
 APB1 总线为 36 MHz 时，STM32F1 定时器时钟因倍频规则为 72 MHz；因此 TIM2 更新周期计算为 `72 MHz / (7199+1) / (4999+1) = 2 Hz`，即 500 ms。
 
-## 4. 当前回归测试
+## 4. 历史综合回归测试
 
 当前 `Core/Src/main.c` 注册 A（生产者，优先级 1）、B（消费者，优先级 2）和 C（结果报告，优先级 1）。启动时二值信号量计数为 0，队列为空。
 
@@ -170,4 +170,141 @@ APB1 总线为 36 MHz 时，STM32F1 定时器时钟因倍频规则为 72 MHz；�
 
 - 记录修正报告超时后的 Debug 上板结果及 A、B 栈余量。
 - 如要建立 Release 回归基线，用 Release 预设重新构建当前源码、烧录并运行同一测试，单独记录结果。
-- TIM2 实测周期、互斥锁优先级继承和 ISR 唤醒等专项结果不从本次综合回归推断。
+- TIM2 实测周期和互斥锁优先级继承仍需要专项记录；当前事件测试已经覆盖 TIM2 ISR 设置事件和任务唤醒。
+
+## 7. 当前事件标志组实现
+
+当前 `Core/Src/main.c` 的主要测试对象是事件标志组 `g_events`，实现位于 `kernel/event.c`，公开声明位于 `kernel/kernel.h`。
+
+### 接口
+
+```c
+void event_flags_init(event_flags_t *events);
+void event_flags_set(event_flags_t *events, uint32_t bits);
+void event_flags_set_from_isr(event_flags_t *events, uint32_t bits);
+void event_flags_clear(event_flags_t *events, uint32_t bits);
+void event_flags_wait_all(event_flags_t *events, uint32_t mask);
+uint32_t event_flags_wait_any(event_flags_t *events, uint32_t mask);
+int event_flags_wait_all_timeout(event_flags_t *events,
+                                 uint32_t mask,
+                                 uint32_t timeout_ticks);
+int event_flags_wait_any_timeout(event_flags_t *events,
+                                 uint32_t mask,
+                                 uint32_t timeout_ticks,
+                                 uint32_t *matched);
+```
+
+### 事件位语义
+
+- `event_flags_set()` 将指定事件位置 1，多个事件位可以同时设置。
+- `event_flags_set_from_isr()` 只能在中断上下文使用，通过 `sem_give_from_isr()` 唤醒等待任务。
+- `event_flags_clear()` 只清除指定事件位，其他位保持不变。
+- `event_flags_wait_all()` 要求 mask 中的所有位都为 1，成功后清除整个 mask。
+- `event_flags_wait_any()` 等待 mask 中任意一位，返回实际匹配的位，并只清除匹配位。
+- 两个带超时接口返回 1 表示成功，返回 0 表示超时。
+- `event_flags_wait_any_timeout()` 通过 `matched` 返回实际匹配的事件位；超时时将 `*matched` 保持为 0。
+- 超时返回时，已经设置但未满足等待条件的事件位不会被清除。
+- `timeout_ticks == 0` 表示只检查当前事件位，不阻塞。
+- `SEM_WAIT_FOREVER` 表示永久等待，有限超时不能超过 `INT32_MAX` tick。
+
+### 调用上下文
+
+普通任务接口只能从已经启动的普通任务中调用。调用时应满足：
+
+```text
+g_rtos_start != 0
+port_get_ipsr() == 0
+port_get_primask() == 0
+g_current != NULL
+g_current != &task_idle
+```
+
+中断中只能调用：
+
+```c
+event_flags_set_from_isr(&g_events, EVENT_ISR);
+```
+
+不要在中断回调中调用 `event_flags_set()`、`event_flags_clear()` 或任意等待接口。
+
+### 当前实现限制
+
+`event_flags_t` 通过一个 `waiting` 标志和一个二值信号量 `changed` 管理等待，因此同一个事件对象当前只允许一个任务等待。多个任务同时等待同一个事件对象会进入 `kernel_panic()`。当前实现也没有提供事件等待的取消接口。
+
+`event_flags_wait_all_timeout()` 的每条返回路径都必须恢复临界区。成功路径必须包含：
+
+```c
+events->bits &= ~mask;
+events->waiting = 0U;
+task_exit_critical(key);
+return 1;
+```
+
+缺少 `task_exit_critical(key)` 会使 `PRIMASK` 保持为 1，后续普通事件接口会因为 `port_get_primask() != 0` 进入 `kernel_panic()`。
+
+## 8. 当前事件回归测试
+
+当前测试在 `main.c` 中创建两个任务：
+
+- `event_waiter` 优先级为 2，依次等待 `EVENT_A | EVENT_B`、`EVENT_C`、`EVENT_ISR`，测试任意位等待和超时等待。
+- `event_sender` 优先级为 1，设置普通事件、启动 TIM2、等待事件超时并检查最终结果。
+
+当前事件位定义：
+
+```c
+#define EVENT_A    (1U << 0)
+#define EVENT_B    (1U << 1)
+#define EVENT_C    (1U << 2)
+#define EVENT_ISR  (1U << 3)
+#define EVENT_D    (1U << 4)
+```
+
+TIM2 使用 `Prescaler = 7199`、`Period = 4999`，在 72 MHz 定时器时钟下约每 500 ms 触发一次。回调停止 TIM2 中断，并通过 `event_flags_set_from_isr()` 设置 `EVENT_ISR`。
+
+测试过程包含以下检查：
+
+1. `EVENT_A | EVENT_B` 的全量等待。
+2. `EVENT_C` 的全量等待。
+3. TIM2 ISR 设置 `EVENT_ISR`，普通任务接收该事件。
+4. 等待 `EVENT_D` 20 tick 后正确超时。
+5. `event_flags_wait_any()` 收到 `EVENT_D`，返回值为 `EVENT_D`，即 16。
+6. `event_flags_wait_all_timeout()` 在缺少事件时超时，在事件补齐后成功。
+7. `event_flags_clear()` 只清除指定事件位。
+8. `timeout_ticks == 0` 时分别验证立即成功和立即超时。
+
+通过条件：
+
+```text
+event_step                == 6
+event_isr_seen            == 1
+event_any_result          == 16
+event_timer_start_result  == HAL_OK
+event_test_result         == 1
+g_events.bits             == 0
+g_events.waiting           == 0
+port_get_primask()        == 0
+```
+
+调试时如果进入 `Error_Handler()`，优先在 `kernel_panic()` 和 `event_check_task_context()` 设置断点，查看：
+
+```gdb
+p/x port_get_ipsr()
+p/x port_get_primask()
+p/x g_rtos_start
+p/x g_current
+p/x &task_idle
+p/x g_events.bits
+p/x g_events.waiting
+bt
+```
+
+`port_get_ipsr() != 0` 表示错误地在中断上下文调用了普通接口。`port_get_primask() != 0` 表示调用时仍处于临界区，通常是某条返回路径漏掉了 `task_exit_critical()`。
+
+Debug 和 Release 都需要分别编译、烧录和运行。只通过编译不能证明板上测试通过。
+
+## 9. 后续工作
+
+事件标志组的单等待者版本完成后，下一步是统一整理 `event.c` 的错误处理和注释，并将事件测试结果记录到本文件。若要扩展功能，优先设计多个等待任务的等待队列和广播唤醒语义，再修改 `event_flags_t`，不要直接移除 `waiting` 检查。
+
+
+

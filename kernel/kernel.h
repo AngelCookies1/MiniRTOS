@@ -170,4 +170,20 @@ int sw_timer_cancel(uint32_t id);
 int sw_timer_reset(uint32_t id, uint32_t ticks);
 int sw_timer_start_from_isr(uint32_t id, uint32_t ticks, sw_timer_cb_t cb, void *arg);
 
+typedef struct
+{
+  uint32_t bits;
+  uint32_t waiting;
+  sem_t changed;
+} event_flags_t;
+
+void event_flags_init(event_flags_t *events);
+void event_flags_set(event_flags_t *events, uint32_t bits);
+void event_flags_wait_all(event_flags_t *events, uint32_t mask);
+uint32_t event_flags_wait_any(event_flags_t *events, uint32_t mask);
+int event_flags_wait_any_timeout(event_flags_t *events, uint32_t mask, uint32_t timeout_ticks, uint32_t *matched);
+int event_flags_wait_all_timeout(event_flags_t *events, uint32_t mask, uint32_t timeout_ticks);
+void event_flags_set_from_isr(event_flags_t *events, uint32_t bits);
+void event_flags_clear(event_flags_t *events, uint32_t bits);
+
 #endif

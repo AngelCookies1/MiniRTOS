@@ -51,20 +51,29 @@ TIM_HandleTypeDef htim2;
 UART_HandleTypeDef huart1;
 
 /* USER CODE BEGIN PV */
+#define EVENT_A (1U << 0)
+#define EVENT_B (1U << 1)
+#define EVENT_C (1U << 2)
+#define EVENT_D (1U << 4)
+#define EVENT_ISR (1U << 3)
+
 #define STACK_WORDS 128
-static uint32_t task_a_stack[STACK_WORDS] __attribute__((aligned(8)));
-tcb_t task_a;
+
+static uint32_t waiter_stack[STACK_WORDS] __attribute__((aligned(8)));
+static uint32_t sender_stack[STACK_WORDS] __attribute__((aligned(8)));
 
 static sem_t g_task_sem;
 static mutex_t g_uart_mutex;
 static queue_t g_data_queue;
+static event_flags_t g_events;
 
-static volatile int timer_test_result;
-static volatile int timer_irq_start_result = -1;
-static volatile uint32_t timer_irq_start_tick;
-static volatile uint32_t timer_irq_hits;
-static volatile uint32_t timer_irq_ipsr = UINT32_MAX;
-static volatile uint32_t timer_irq_elapsed;
+static tcb_t waiter_tcb, sender_tcb;
+
+static volatile uint32_t event_step;
+static volatile int event_test_result;
+static volatile int event_timer_start_result;
+static volatile uint32_t event_any_result;
+static volatile uint32_t event_isr_seen;
 
 /* USER CODE END PV */
 
@@ -79,12 +88,165 @@ static void MX_TIM2_Init(void);
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
-static void timer_irq_callback(void *arg)
+static void event_waiter(void *arg)
 {
   (void)arg;
-  timer_irq_ipsr = __get_IPSR();
-  timer_irq_elapsed = HAL_GetTick() - timer_irq_start_tick;
-  timer_irq_hits++;
+
+  event_step = 1;
+  event_flags_wait_all(&g_events, EVENT_A | EVENT_B);
+  event_step = 2;
+
+  event_flags_wait_all(&g_events, EVENT_C);
+  event_step = 3;
+
+  event_flags_wait_all(&g_events, EVENT_ISR);
+  event_isr_seen = 1U;
+  event_step = 4;
+
+  uint32_t timeout_matched = 0;
+
+  if(event_flags_wait_any_timeout(&g_events, EVENT_D, 20, &timeout_matched) != 0 || timeout_matched != 0)
+  {
+    event_test_result = -6;
+    return;
+  }
+
+  event_step = 5;
+  event_any_result = event_flags_wait_any(&g_events, EVENT_A | EVENT_D);
+
+  if(event_any_result == EVENT_D)
+  {
+    event_step = 6;
+  }
+}
+
+static void event_sender(void *arg)
+{
+  (void)arg;
+
+  event_flags_set(&g_events, EVENT_A | EVENT_C);
+  task_delay(20);
+
+  if(event_step != 1)
+  {
+    event_test_result = -1;
+    return;
+  }
+
+  event_flags_set(&g_events, EVENT_B);
+  task_delay(20);
+
+  if(event_step != 3)
+  {
+    event_test_result = -2;
+    return;
+  }
+
+  __HAL_TIM_SET_COUNTER(&htim2, 0U);
+  __HAL_TIM_CLEAR_FLAG(&htim2, TIM_FLAG_UPDATE);
+
+  event_timer_start_result = HAL_TIM_Base_Start_IT(&htim2);
+
+  if(event_timer_start_result != HAL_OK)
+  {
+    event_test_result = -3;
+    return;
+  }
+
+  task_delay(600);
+
+  if(event_isr_seen != 1U)
+  {
+    event_test_result = -4;
+    return;
+  }
+
+  task_delay(40);
+
+  event_flags_set(&g_events, EVENT_D);
+
+  task_delay(100);
+
+  if(event_step != 6 || event_any_result != EVENT_D)
+  {
+    event_test_result = -5;
+    return;
+  }
+
+  event_flags_set(&g_events, EVENT_A);
+
+  if(event_flags_wait_all_timeout(&g_events, EVENT_A | EVENT_D, 20) != 0)
+  {
+    event_test_result = -7;
+    return;
+  }
+
+  event_flags_set(&g_events, EVENT_B);
+
+  if(event_flags_wait_all_timeout(&g_events, EVENT_A | EVENT_B, 20) != 1)
+  {
+    event_test_result = -8;
+    return;
+  }
+
+  event_flags_set(&g_events, EVENT_A | EVENT_B);
+  event_flags_clear(&g_events, EVENT_A);
+
+  if((g_events.bits & EVENT_A) != 0 || (g_events.bits & EVENT_B) == 0)
+  {
+    event_test_result = -9;
+    return;
+  }
+
+  event_flags_clear(&g_events, EVENT_B);
+
+  if(g_events.bits != 0)
+  {
+    event_test_result = -10;
+    return;
+  }
+
+  uint32_t edge_matched = 0;
+
+  event_flags_set(&g_events, EVENT_C);
+
+  if(event_flags_wait_any_timeout(&g_events, EVENT_C, 0, &edge_matched) != 1 || edge_matched != EVENT_C)
+  {
+    event_test_result = -11;
+    return;
+  }
+
+  edge_matched = 0;
+
+  if(event_flags_wait_any_timeout(&g_events, EVENT_C, 0, &edge_matched) != 0 || edge_matched != 0)
+  {
+    event_test_result = -12;
+    return;
+  }
+
+  event_flags_set(&g_events, EVENT_A);
+
+  if(event_flags_wait_all_timeout(&g_events, EVENT_A | EVENT_B, 0) != 0)
+  {
+    event_test_result = -13;
+    return;
+  }
+
+  if(g_events.bits & EVENT_A == 0)
+  {
+    event_test_result = -14;
+    return;
+  }
+
+  event_flags_clear(&g_events, EVENT_A);
+
+  if(g_events.bits != 0)
+  {
+    event_test_result = -15;
+    return;
+  }
+
+  event_test_result = 1;
 }
 
 void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
@@ -95,38 +257,8 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
   }
 
   HAL_TIM_Base_Stop_IT(htim);
-  timer_irq_start_tick = HAL_GetTick();
-  timer_irq_start_result = sw_timer_start_from_isr(0, 100, timer_irq_callback, NULL);
-}
 
-static void timer_irq_test(void *arg)
-{
-    (void)arg;
-    __HAL_TIM_SET_COUNTER(&htim2, 0U);
-    __HAL_TIM_CLEAR_FLAG(&htim2, TIM_FLAG_UPDATE);
-
-    if(HAL_TIM_Base_Start_IT(&htim2) != HAL_OK)
-    {
-      timer_test_result = -1;
-      return;
-    }
-
-    task_delay(1000);
-
-    if(timer_irq_start_result != 1)
-    {
-      timer_test_result = -2;
-      return;
-    }
-
-    if(timer_irq_hits == 1 && timer_irq_ipsr == 0 && timer_irq_elapsed >= 100)
-    {
-      timer_test_result  = 1;
-    }
-    else
-    {
-      timer_test_result = -3;
-    }
+  event_flags_set_from_isr(&g_events, EVENT_ISR);
 }
 /* USER CODE END 0 */
 
@@ -166,8 +298,10 @@ int main(void)
   mutex_init(&g_uart_mutex);
   queue_init(&g_data_queue);
   sw_timer_init(3);
+  event_flags_init(&g_events);
 
-  task_init(&task_a, task_a_stack, STACK_WORDS, timer_irq_test, NULL, 1U);
+  task_init(&waiter_tcb, waiter_stack, STACK_WORDS, event_waiter, NULL, 2U);
+  task_init(&sender_tcb, sender_stack, STACK_WORDS, event_sender, NULL, 1U);
 
   rtos_start();
   /* USER CODE END 2 */

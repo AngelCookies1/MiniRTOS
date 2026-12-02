@@ -51,6 +51,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     kernel/task.c
     kernel/queue.c
     kernel/timer.c
+    kernel/event.c
     kernel/port_asm.s
 )
 
